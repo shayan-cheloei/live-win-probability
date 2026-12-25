@@ -4,14 +4,38 @@ Predicts home / draw / away probabilities for a football match while it is being
 
 Built as a portfolio project for live sports data and odds work: event-stream processing, calibrated probability models, and cloud deployment on AWS and Kubernetes.
 
+![Barcelona 1-2 Real Madrid, live win probability](reports/figures/example_match.png)
+
+*El Clásico, 2 April 2016, from the held-out test set. The model's home / draw / away probabilities after every minute: Barcelona jump to 81% after taking the lead, fall back to a likely draw at 1-1, and Real Madrid take over after the late winner.*
+
+## Results
+
+Scored on the test set: 306 matches from April and May 2016 that the models never saw, at every minute of every match (29,165 forecasts). Lower is better, except accuracy.
+
+| Model | Log loss | Brier | RPS | Accuracy | Calibration error |
+|---|---|---|---|---|---|
+| Prior (training-set rates) | 1.049 | 0.632 | 0.228 | 49.6% | 0.042 |
+| **Logistic regression** | **0.721** | **0.419** | **0.136** | **68.5%** | **0.034** |
+| XGBoost | 0.726 | 0.422 | 0.137 | 67.3% | 0.036 |
+
+Both models cut log loss by about 31% against the prior. RPS (ranked probability score) is the standard football-forecasting metric: it treats a draw as closer to a home win than an away win is.
+
+**Logistic regression edges out XGBoost.** With 896 training matches, and features that already encode the key interactions (goal difference scaled by time left), the trees find little extra structure and fit noise instead, most visibly in pre-match forecasts. Full breakdown by match phase: [reports/metrics.md](reports/metrics.md).
+
+| Calibration | Error through the match |
+|---|---|
+| ![reliability](reports/figures/reliability.png) | ![log loss by minute](reports/figures/logloss_by_minute.png) |
+
+The forecasts are well calibrated: when a model says 70%, the event happens about 70% of the time. Error falls steadily as the match unfolds, from close to the prior at kick-off to near zero in stoppage time.
+
 ## Status
 
 | Step | What | State |
 |---|---|---|
 | 1a | Project setup + raw data download | done |
 | 1b | Match-state features | done |
-| 1c | Baseline models (logistic regression, XGBoost) + Brier score | next |
-| 2 | FastAPI + Docker | planned |
+| 1c | Baseline models (logistic regression, XGBoost) + evaluation | done |
+| 2 | FastAPI + Docker | next |
 | 3 | Kafka live replay | planned |
 | 4 | AWS (ECR, S3, MLflow) | planned |
 | 5 | Kubernetes (kind, then EKS with Terraform + Helm) | planned |
@@ -46,6 +70,9 @@ python src/data/download_statsbomb.py
 
 # build per-minute match snapshots (~40 seconds)
 python src/features/build_features.py
+
+# train and evaluate the models (~15 seconds)
+python src/models/train_baselines.py
 
 # run all checks
 pytest
@@ -102,12 +129,17 @@ live-win-probability/
 ├── src/
 │   ├── data/
 │   │   └── download_statsbomb.py   # matches + events -> data/raw/
-│   └── features/
-│       └── build_features.py       # events -> data/processed/snapshots.parquet
+│   ├── features/
+│   │   └── build_features.py       # events -> data/processed/snapshots.parquet
+│   └── models/
+│       ├── metrics.py              # log loss, Brier, RPS, calibration
+│       └── train_baselines.py      # train, evaluate, write reports/
 ├── tests/
 │   ├── test_raw_data.py            # score and team-name reconciliation
-│   └── test_features.py            # leakage, labels, splits
-├── data/                           # not committed, rebuilt by scripts
+│   ├── test_features.py            # leakage, labels, splits
+│   └── test_metrics.py             # known-answer tests for the scoring rules
+├── reports/                        # metrics and figures (committed)
+├── data/, models/                  # not committed, rebuilt by scripts
 ├── pytest.ini
 ├── requirements.txt
 └── README.md
