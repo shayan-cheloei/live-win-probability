@@ -1,0 +1,11 @@
+# Keep the build context small: the image only needs src/ and one model file.
+data/
+reports/
+tests/
+.venv/
+venv/
+.git/
+**/__pycache__/
+.pytest_cache/
+models/*
+!models/logreg_params.json

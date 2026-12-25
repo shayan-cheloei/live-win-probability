@@ -1,0 +1,4 @@
+# Only what the serving container needs: no pandas, scikit-learn or xgboost.
+fastapi==0.115.12
+uvicorn==0.34.2
+numpy==2.2.6
