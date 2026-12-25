@@ -7,9 +7,9 @@ venv/
 .ipynb_checkpoints/
 
 # Data and models are rebuilt by scripts, never committed
-data/
-models/
-mlruns/
+/data/
+/models/
+/mlruns/
 
 # Editors / OS
 .vscode/

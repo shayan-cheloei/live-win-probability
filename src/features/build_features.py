@@ -69,6 +69,10 @@ FEATURE_COLUMNS = [
     "elo_diff",
     # interactions that help linear models: a 1-goal lead matters more late
     "goal_diff_x_elapsed", "goal_diff_per_time_left",
+    # level-game features: the interactions above are all 0 when the score is
+    # level, so without these a linear model cannot learn that "level with
+    # little time left" means a draw is very likely (found by an API test)
+    "is_level", "level_per_time_left", "abs_goal_diff_per_time_left",
 ]
 
 
@@ -185,6 +189,9 @@ def match_snapshots(events: pd.DataFrame, home: str, away: str) -> pd.DataFrame:
 
     df["goal_diff_x_elapsed"] = df["goal_diff"] * df["elapsed_frac"]
     df["goal_diff_per_time_left"] = df["goal_diff"] / np.sqrt(df["time_left"] + 1)
+    df["is_level"] = (df["goal_diff"] == 0).astype(int)
+    df["level_per_time_left"] = df["is_level"] / np.sqrt(df["time_left"] + 1)
+    df["abs_goal_diff_per_time_left"] = df["goal_diff"].abs() / np.sqrt(df["time_left"] + 1)
     return df.drop(columns=["home_passes", "away_passes"])
 
 
