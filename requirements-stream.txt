@@ -1,0 +1,6 @@
+# Producer and predictor containers (Kafka client + HTTP client + parquet reading)
+confluent-kafka==2.8.0
+httpx==0.28.1
+pandas==2.2.3
+pyarrow==19.0.1
+numpy==2.2.6

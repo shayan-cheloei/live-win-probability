@@ -65,6 +65,54 @@ Design choices:
 - **A portable model file.** The logistic regression is exported as plain numbers (scaler, coefficients, intercepts) in a 4.5 KB JSON file, and the API predicts with numpy. That means no pickle tied to one scikit-learn version, and no pandas, scikit-learn or scipy in the image. The export script checks the result matches scikit-learn on all 29,165 test forecasts before writing.
 - **Production container basics.** A slim base image, a dependency layer cached separately from the code, a non-root user, a health check, and 2 workers. Each prediction takes about 3 ms.
 
+## Live replay with Kafka
+
+Historical matches are replayed event by event through Kafka as if they were live, and the probabilities update after every match minute.
+
+```mermaid
+flowchart LR
+    P["Replay producer<br/>stored match events"] -->|match-events| K[("Kafka")]
+    K --> C["Predictor<br/>live match state per match"]
+    C -->|"POST /predict/batch"| A["Win-probability API"]
+    A --> C
+    C -->|win-probabilities| K
+    C --> T["Live ticker"]
+```
+
+```
+  0'  Barcelona 0-0 Real Madrid     H  50%  D  26%  A  24%
+ 55'  Barcelona 0-0 Real Madrid     H  38%  D  44%  A  18%
+ 56'  Barcelona 1-0 Real Madrid     H  81%  D  15%  A   4%
+ 62'  Barcelona 1-1 Real Madrid     H  31%  D  52%  A  16%
+ 84'  Barcelona 1-1 Real Madrid     H  34%  D  63%  A   3%
+ 85'  Barcelona 1-2 Real Madrid     H  10%  D  41%  A  49%
+ 93'  Barcelona 1-2 Real Madrid     H   2%  D  14%  A  84%  FULL TIME
+```
+
+Run it with Docker Compose:
+
+```bash
+docker compose up -d --build              # Kafka, the API and the predictor
+docker compose logs -f predictor          # watch the live ticker
+
+# in a second terminal
+docker compose run --rm producer                      # El Clásico, 60x speed (~95 seconds)
+docker compose run --rm producer --random-test 3      # 3 test-set matches at the same time
+docker compose run --rm producer --search Arsenal     # find a match id
+docker compose run --rm producer --match-id 3754097 --speed 120
+
+docker compose down
+```
+
+How it works:
+
+- **One partition per match.** Events are keyed by match id, so all events of a match go to the same partition and arrive in order, while different matches are processed in parallel.
+- **A streaming state tracker** (`src/stream/tracker.py`) keeps running counters for each match and emits a state as soon as the stream moves past a minute boundary. A minute is only emitted once no more events can arrive for it, so a forecast never uses information from later in the match.
+- **Streaming matches training exactly.** `tests/test_stream.py` replays 25 full test matches message by message through the tracker and checks every emitted state against the training data. An end-to-end test runs the producer's messages through the predictor and the real API, and checks the live forecasts equal the model's forecasts on the training data.
+- **The model is a separate service.** The predictor calls the API over HTTP, with retries, so the model can be redeployed or scaled without restarting the stream.
+- **Kafka is tested without Docker.** `tests/test_kafka.py` runs a full match through librdkafka's built-in mock broker, which speaks the real Kafka protocol, and checks every event arrives in order.
+- **Safe startup.** Topics are created by the services with timeouts, so a broker that doesn't answer gives a warning instead of a silent hang. The producer is idempotent, so retries never duplicate events.
+
 ## Status
 
 | Step | What | State |
@@ -73,8 +121,8 @@ Design choices:
 | 1b | Match-state features | done |
 | 1c | Baseline models (logistic regression, XGBoost) + evaluation | done |
 | 2 | FastAPI + Docker | done |
-| 3 | Kafka live replay | next |
-| 4 | AWS (ECR, S3, MLflow) | planned |
+| 3 | Kafka live replay | done |
+| 4 | AWS (ECR, S3, MLflow) | next |
 | 5 | Kubernetes (kind, then EKS with Terraform + Helm) | planned |
 | 6 | Sequence transformer + Grafana | optional |
 
@@ -175,6 +223,11 @@ The tests run against the full dataset and catch problems before they reach the 
 ```
 live-win-probability/
 ├── src/
+│   ├── stream/
+│   │   ├── replay_producer.py      # stored match -> Kafka, at a chosen speed
+│   │   ├── tracker.py              # event stream -> one match state per minute
+│   │   ├── predictor.py            # Kafka -> API -> Kafka + live ticker
+│   │   └── messages.py             # topic names, message format, topic setup
 │   ├── api/
 │   │   ├── main.py                 # FastAPI app and endpoints
 │   │   ├── schemas.py              # request validation
@@ -193,13 +246,18 @@ live-win-probability/
 │   ├── test_features.py            # leakage, labels, splits
 │   ├── test_metrics.py             # known-answer tests for the scoring rules
 │   ├── test_api.py                 # endpoints, validation, model behaviour
-│   └── test_serving_parity.py      # API features == training features
+│   ├── test_serving_parity.py      # API features == training features
+│   ├── test_stream.py              # tracker parity and end-to-end replay
+│   └── test_kafka.py               # round trip on an in-process Kafka broker
 ├── reports/                        # metrics and figures (committed)
 ├── data/, models/                  # not committed, rebuilt by scripts
-├── Dockerfile
+├── Dockerfile                      # API image
+├── Dockerfile.stream               # producer and predictor image
+├── docker-compose.yml              # Kafka + API + predictor + producer
 ├── .dockerignore
 ├── pytest.ini
 ├── requirements.txt                # everything, for development
-├── requirements-api.txt            # only what the container needs
+├── requirements-api.txt            # only what the API container needs
+├── requirements-stream.txt         # only what the streaming containers need
 └── README.md
 ```

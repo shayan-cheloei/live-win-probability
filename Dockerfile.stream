@@ -1,0 +1,21 @@
+# Streaming services: the match replay producer and the predictor.
+# Built and run by docker-compose.yml; not used on its own.
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+COPY requirements-stream.txt .
+RUN pip install -r requirements-stream.txt
+
+COPY src/__init__.py src/__init__.py
+COPY src/stream/ src/stream/
+COPY src/features/__init__.py src/features/state.py src/features/
+
+RUN useradd --create-home --uid 10001 appuser
+USER appuser
