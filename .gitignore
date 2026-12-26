@@ -18,3 +18,11 @@ venv/
 
 # Secrets
 .env
+
+# Terraform: state can contain account details; the provider cache is large.
+# .terraform.lock.hcl IS committed so everyone gets the same provider version.
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log

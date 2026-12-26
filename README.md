@@ -113,6 +113,34 @@ How it works:
 - **Kafka is tested without Docker.** `tests/test_kafka.py` runs a full match through librdkafka's built-in mock broker, which speaks the real Kafka protocol, and checks every event arrives in order.
 - **Safe startup.** Topics are created by the services with timeouts, so a broker that doesn't answer gives a warning instead of a silent hang. The producer is idempotent, so retries never duplicate events.
 
+## AWS infrastructure
+
+All AWS resources are defined as code in `infra/terraform/` and created with one command. Nothing is clicked together in the console.
+
+| Resource | Purpose | Settings |
+|---|---|---|
+| S3 bucket | raw data, training snapshots, versioned models and their metrics | versioning, encryption, all public access blocked, IAM-only access, old versions expire after 30 days |
+| ECR `live-win-prob/api` | API image | immutable tags, vulnerability scan on push, keeps the newest 10 images |
+| ECR `live-win-prob/stream` | producer and predictor image | same |
+
+Every image is tagged with the git commit it was built from. With immutable tags, that tag always means the same image. The push script refuses to run with uncommitted changes, so an image can't contain code that isn't in its commit. Every resource is tagged with the project name, so its costs show up separately in Cost Explorer.
+
+```powershell
+cd infra/terraform
+terraform init
+terraform plan          # shows what will be created
+terraform apply
+cd ../..
+
+.\scripts\upload_to_s3.ps1     # data, model and metrics -> S3
+.\scripts\push_images.ps1      # build both images, push to ECR
+
+# when finished: delete everything (bucket and images included)
+terraform -chdir=infra/terraform destroy
+```
+
+Cost: about 300 MB in S3 and two small images in ECR come to a few cents a month.
+
 ## Status
 
 | Step | What | State |
@@ -122,7 +150,8 @@ How it works:
 | 1c | Baseline models (logistic regression, XGBoost) + evaluation | done |
 | 2 | FastAPI + Docker | done |
 | 3 | Kafka live replay | done |
-| 4 | AWS (ECR, S3, MLflow) | next |
+| 4a | AWS infrastructure with Terraform (S3, ECR) | done |
+| 4b | MLflow experiment tracking and model registry | next |
 | 5 | Kubernetes (kind, then EKS with Terraform + Helm) | planned |
 | 6 | Sequence transformer + Grafana | optional |
 
@@ -254,6 +283,10 @@ live-win-probability/
 ├── Dockerfile                      # API image
 ├── Dockerfile.stream               # producer and predictor image
 ├── docker-compose.yml              # Kafka + API + predictor + producer
+├── infra/terraform/                # S3 bucket and ECR repositories
+├── scripts/
+│   ├── upload_to_s3.ps1            # data, model versions and metrics -> S3
+│   └── push_images.ps1             # build and push images tagged with the git commit
 ├── .dockerignore
 ├── pytest.ini
 ├── requirements.txt                # everything, for development
