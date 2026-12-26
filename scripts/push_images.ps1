@@ -40,7 +40,9 @@ $apiRepo  = Get-TfOutput "ecr_api_url"
 $strRepo  = Get-TfOutput "ecr_stream_url"
 
 Write-Host "Logging in to $registry"
-Invoke-Checked { aws ecr get-login-password --region $region | docker login --username AWS --password-stdin $registry } "docker login"
+# Windows PowerShell's pipe can re-encode text (e.g. add a byte-order mark),
+# which ECR rejects with "400 Bad Request". cmd's pipe passes the token unchanged.
+Invoke-Checked { cmd /c "aws ecr get-login-password --region $region | docker login --username AWS --password-stdin $registry" } "docker login"
 
 $images = @(
     @{ Repo = $apiRepo; Dockerfile = "Dockerfile" },
