@@ -12,6 +12,9 @@
 #   docker compose run --rm producer --random-test 3     # 3 matches at once
 # Stop everything:
 #   docker compose down
+#
+# MLflow tracking server (step 4b; needs MLFLOW_ARTIFACTS in .env):
+#   docker compose up -d --build mlflow      # UI at http://localhost:5000
 
 services:
   kafka:
@@ -46,7 +49,35 @@ services:
     build: .
     ports:
       - "8000:8000"
+    environment:
+      # baked-in model by default; set MODEL_PATH in .env to load the champion from S3
+      MODEL_PATH: ${MODEL_PATH:-/app/models/logreg_params.json}
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+    volumes:
+      - ~/.aws:/home/appuser/.aws:ro   # your AWS CLI credentials, read-only
     # health check comes from the Dockerfile
+
+  mlflow:
+    build:
+      context: .
+      dockerfile: Dockerfile.mlflow
+    ports:
+      - "5000:5000"
+    environment:
+      MLFLOW_ARTIFACTS: ${MLFLOW_ARTIFACTS:-}
+      AWS_DEFAULT_REGION: eu-central-1
+      AWS_PROFILE: ${AWS_PROFILE:-default}
+    volumes:
+      - mlflow-db:/mlflow               # run history survives restarts
+      - ~/.aws:/home/mlflow/.aws:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    profiles: ["mlflow"]                # only starts when asked for by name
 
   predictor:
     build:
@@ -76,3 +107,6 @@ services:
       kafka:
         condition: service_healthy
     profiles: ["replay"]           # only runs with "docker compose run producer"
+
+volumes:
+  mlflow-db:

@@ -5,7 +5,8 @@ Run locally:
   then open http://127.0.0.1:8000/docs
 
 Configuration (environment variables):
-  MODEL_PATH   path to the exported model JSON (default models/logreg_params.json)
+  MODEL_PATH   local file, s3:// model file, or s3:// champion pointer
+               (default models/logreg_params.json)
 """
 
 from __future__ import annotations
@@ -32,13 +33,15 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 async def lifespan(app: FastAPI):
     # Load the model once at startup, not on every request. If the file is
     # missing the service still starts, so /health can report the problem.
-    path = Path(os.getenv("MODEL_PATH", DEFAULT_MODEL))
+    uri = os.getenv("MODEL_PATH", str(DEFAULT_MODEL))
     try:
-        app.state.model = WinProbabilityModel.load(path)
-        log.info("loaded model %s from %s", app.state.model.version, path)
-    except FileNotFoundError:
+        app.state.model = WinProbabilityModel.load(uri)
+        reg = app.state.model.params.get("registry")
+        extra = f" (registry version {reg['registry_version']})" if reg else ""
+        log.info("loaded model %s from %s%s", app.state.model.version, uri, extra)
+    except Exception as exc:  # missing file, S3 access denied, bad JSON...
         app.state.model = None
-        log.error("model file not found: %s (run src/models/export_logreg.py)", path)
+        log.error("could not load model from %s: %s", uri, exc)
     yield
 
 

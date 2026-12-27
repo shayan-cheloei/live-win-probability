@@ -1,0 +1,25 @@
+# MLflow tracking server: run history in SQLite (a Docker volume), artifacts
+# (models, figures, reports) in the project's S3 bucket.
+# Built and run by docker-compose.yml: docker compose up -d mlflow
+
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    MLFLOW_DISABLE_TELEMETRY=true \
+    DO_NOT_TRACK=true
+
+RUN pip install mlflow==3.18.1 boto3==1.44.23
+
+RUN useradd --create-home --uid 10001 mlflow \
+    && mkdir /mlflow && chown mlflow /mlflow
+USER mlflow
+WORKDIR /mlflow
+
+EXPOSE 5000
+
+# --serve-artifacts: clients upload and download artifacts through this
+# server, so only the server needs AWS credentials, not every training job.
+CMD ["sh", "-c", "test -n \"$MLFLOW_ARTIFACTS\" || { echo 'set MLFLOW_ARTIFACTS in .env, e.g. s3://<bucket>/mlflow'; exit 1; }; exec mlflow server --host 0.0.0.0 --port 5000 --backend-store-uri sqlite:////mlflow/mlflow.db --artifacts-destination \"$MLFLOW_ARTIFACTS\" --serve-artifacts"]

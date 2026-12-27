@@ -46,11 +46,10 @@ def predict_from_params(params: dict, X: np.ndarray) -> np.ndarray:
     return e / e.sum(axis=1, keepdims=True)
 
 
-def main() -> None:
-    pipe = joblib.load(MODELS_DIR / "logreg.joblib")
+def build_params(pipe, test_metrics: dict | None = None) -> dict:
+    """scikit-learn pipeline (StandardScaler + LogisticRegression) -> plain numbers."""
     scaler, clf = pipe[0], pipe[-1]
     assert list(clf.classes_) == [0, 1, 2], clf.classes_
-
     params = {
         "model": "logistic_regression",
         "version": datetime.now(timezone.utc).strftime("logreg-%Y%m%d-%H%M%S"),
@@ -62,17 +61,37 @@ def main() -> None:
         "coef": clf.coef_.tolist(),
         "intercept": clf.intercept_.tolist(),
     }
-    if METRICS.exists():
-        params["test_metrics"] = json.loads(METRICS.read_text())["test"]["logreg"]["overall"]
+    if test_metrics is not None:
+        params["test_metrics"] = test_metrics
+    return params
 
-    test = pd.read_parquet(SNAPSHOTS).query("split == 'test'")
-    X = test[FEATURE_COLUMNS]
-    diff = np.abs(predict_from_params(params, X.to_numpy(dtype=float)) - pipe.predict_proba(X)).max()
+
+def check_matches_sklearn(params: dict, pipe, X: pd.DataFrame) -> float:
+    """Largest probability difference between the exported model and scikit-learn.
+    Raises if it is above TOLERANCE, so a broken export is never written."""
+    diff = float(np.abs(predict_from_params(params, X.to_numpy(dtype=float)) - pipe.predict_proba(X)).max())
     if diff > TOLERANCE:
-        raise SystemExit(f"exported model differs from scikit-learn by {diff:.2e}, not writing")
+        raise ValueError(f"exported model differs from scikit-learn by {diff:.2e}")
+    return diff
 
-    out = MODELS_DIR / "logreg_params.json"
+
+def write_params(params: dict, out: Path = MODELS_DIR / "logreg_params.json") -> Path:
     out.write_text(json.dumps(params, indent=2))
+    return out
+
+
+def main() -> None:
+    pipe = joblib.load(MODELS_DIR / "logreg.joblib")
+    metrics = json.loads(METRICS.read_text())["test"]["logreg"]["overall"] if METRICS.exists() else None
+    params = build_params(pipe, metrics)
+
+    X = pd.read_parquet(SNAPSHOTS).query("split == 'test'")[FEATURE_COLUMNS]
+    try:
+        diff = check_matches_sklearn(params, pipe, X)
+    except ValueError as exc:
+        raise SystemExit(f"{exc}, not writing")
+
+    out = write_params(params)
     print(f"max difference vs scikit-learn on {len(X)} test rows: {diff:.1e}")
     print(f"wrote {out} ({out.stat().st_size / 1024:.1f} KB), version {params['version']}")
 

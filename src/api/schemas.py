@@ -91,3 +91,4 @@ class ModelInfo(BaseModel):
     trained_with_sklearn: str
     feature_columns: list[str]
     test_metrics: dict[str, float] | None = None
+    registry: dict[str, str] | None = None   # set when loaded through a champion pointer

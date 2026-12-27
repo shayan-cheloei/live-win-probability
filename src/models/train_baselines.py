@@ -39,7 +39,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from src.features.build_features import FEATURE_COLUMNS  # noqa: E402
+from src.models.export_logreg import build_params, check_matches_sklearn, write_params  # noqa: E402
 from src.models.metrics import expected_calibration_error, reliability, score_all  # noqa: E402
+from src.models.tracking import log_training_run  # noqa: E402
 
 log = logging.getLogger("train")
 
@@ -268,8 +270,24 @@ def main() -> None:
     title = f"{m.home_team} {m.home_score}-{m.away_score} {m.away_team} ({pd.Timestamp(m.match_date):%d %b %Y}), logistic regression"
     plot_match(logreg, test, mid, title, FIG_DIR / "example_match.png")
 
+    # Export the served model right away (same as src/models/export_logreg.py),
+    # so a training run always produces a matching serving file.
+    params = build_params(logreg, results["test"]["logreg"]["overall"])
+    check_matches_sklearn(params, logreg, test[FEATURE_COLUMNS])
+    params_file = write_params(params)
+
     print("\nTEST SET\n" + markdown_table(results["test"]))
-    log.info("saved models to %s and reports to %s", MODELS_DIR, REPORTS_DIR)
+    log.info("saved models to %s and reports to %s, serving model %s", MODELS_DIR, REPORTS_DIR, params["version"])
+
+    tracked = log_training_run(
+        results=results, params_file=params_file, logreg_pipe=logreg,
+        X_example=valid[FEATURE_COLUMNS].head(5).astype(float), data_file=SNAPSHOTS,
+        row_counts={"train": len(train), "valid": len(valid), "test": len(test)},
+        figures_dir=FIG_DIR, reports_dir=REPORTS_DIR,
+    )
+    if tracked:
+        print(f"\nMLflow: run {tracked['run_id']}, registered version {tracked['version']}."
+              f"\nPromote it with: python -m src.models.promote --version {tracked['version']}")
 
 
 if __name__ == "__main__":

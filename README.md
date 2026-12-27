@@ -141,6 +141,58 @@ terraform -chdir=infra/terraform destroy
 
 Cost: about 300 MB in S3 and two small images in ECR come to a few cents a month.
 
+## Experiment tracking and model registry
+
+Every training run is logged to MLflow, and every model is registered as a new version. A promote step decides which version the API serves.
+
+```mermaid
+flowchart LR
+    T["train_baselines.py"] -->|"params, metrics,<br/>figures, model"| M["MLflow<br/>tracking + registry"]
+    M -->|"artifacts"| S3[("S3")]
+    P["promote.py<br/>gate + smoke test"] -->|"reads versions"| M
+    P -->|"model file +<br/>champion.json"| S3
+    P -->|"alias: champion"| M
+    S3 -->|"at startup"| A["API"]
+```
+
+**What each run logs:** the settings of both models, the train/validation/test row counts, and a SHA-256 fingerprint of the training data, so you can see exactly which data a model came from. It also logs every model's validation and test scores (overall and by match phase), the git commit, all figures and reports, and the exported serving file.
+
+**Promotion is a gate, not a copy.** `python -m src.models.promote` runs these steps in order and stops at the first failure:
+
+1. **Compare.** The candidate's validation log loss must not be worse than the current champion's. The test set is only for reporting and is never used for this decision.
+2. **Smoke test.** The candidate is loaded with the API's own loader and must give sensible forecasts, such as a 2-0 lead at minute 85 being a near-certain home win.
+3. **Publish.** The model file is copied to S3, and the `champion.json` pointer is rewritten.
+4. **Move the alias.** Only after the publish succeeds does the MLflow alias `champion` move. So the registry never names a champion the API can't load.
+
+```
+$ python -m src.models.promote --version 2
+not promoted: candidate v2 valid log loss 0.7500 vs champion v1 0.7008: worse, not promoting (use --force to override)
+
+$ python -m src.models.promote --show
+v1    valid 0.700799   test 0.714408   logreg-20261227-155643  <- champion
+v2    valid 0.750000   test 0.714408   logreg-20261227-155711
+```
+
+**Why the API reads S3 and not MLflow.** In production the API runs in Kubernetes on AWS, where an MLflow server on a laptop isn't reachable, and the API shouldn't depend on MLflow being up anyway. The API only needs read access to one S3 prefix. With `MODEL_PATH=s3://<bucket>/models/logreg/champion.json`, it loads whatever is champion at startup, so a new model is a promote plus a restart, not a new image. `GET /model` shows which registry version and run it's serving. A rollback is `promote --version <old> --force`.
+
+**Run it:**
+
+```powershell
+copy .env.example .env      # then put your bucket name in MLFLOW_ARTIFACTS
+docker compose up -d --build mlflow                 # UI at http://localhost:5000
+
+$env:MLFLOW_TRACKING_URI = "http://localhost:5000"
+python src/models/train_baselines.py                # logs a run, registers a new version
+python -m src.models.promote                        # gate, smoke test, publish, set champion
+python -m src.models.promote --show
+
+# serve the champion: set MODEL_PATH=s3://<bucket>/models/logreg/champion.json in .env
+docker compose up -d --build api
+curl http://localhost:8000/model
+```
+
+`tests/test_registry.py` runs the whole flow (register, gate, forced override, the API loading through the pointer) against a temporary MLflow store and moto's in-memory S3, so it needs no servers or AWS account.
+
 ## Status
 
 | Step | What | State |
@@ -151,8 +203,8 @@ Cost: about 300 MB in S3 and two small images in ECR come to a few cents a month
 | 2 | FastAPI + Docker | done |
 | 3 | Kafka live replay | done |
 | 4a | AWS infrastructure with Terraform (S3, ECR) | done |
-| 4b | MLflow experiment tracking and model registry | next |
-| 5 | Kubernetes (kind, then EKS with Terraform + Helm) | planned |
+| 4b | MLflow experiment tracking and model registry | done |
+| 5 | Kubernetes (kind, then EKS with Terraform + Helm) | next |
 | 6 | Sequence transformer + Grafana | optional |
 
 ## Data
@@ -188,8 +240,8 @@ python src/features/build_features.py
 # train and evaluate the models (~15 seconds)
 python src/models/train_baselines.py
 
-# export the served model to models/logreg_params.json
-python src/models/export_logreg.py
+# (training also writes models/logreg_params.json, the served model;
+#  python src/models/export_logreg.py rebuilds it from models/logreg.joblib)
 
 # run the API locally, then open http://127.0.0.1:8000/docs
 uvicorn src.api.main:app --reload
@@ -268,8 +320,10 @@ live-win-probability/
 │   │   └── state.py                # one live state -> features (used by the API)
 │   └── models/
 │       ├── metrics.py              # log loss, Brier, RPS, calibration
-│       ├── train_baselines.py      # train, evaluate, write reports/
-│       └── export_logreg.py        # model -> portable JSON for serving
+│       ├── train_baselines.py      # train, evaluate, write reports/, log to MLflow
+│       ├── export_logreg.py        # model -> portable JSON for serving
+│       ├── tracking.py             # MLflow run logging and model registration
+│       └── promote.py              # gate, smoke test, publish to S3, set champion
 ├── tests/
 │   ├── test_raw_data.py            # score and team-name reconciliation
 │   ├── test_features.py            # leakage, labels, splits
@@ -277,11 +331,14 @@ live-win-probability/
 │   ├── test_api.py                 # endpoints, validation, model behaviour
 │   ├── test_serving_parity.py      # API features == training features
 │   ├── test_stream.py              # tracker parity and end-to-end replay
-│   └── test_kafka.py               # round trip on an in-process Kafka broker
+│   ├── test_kafka.py               # round trip on an in-process Kafka broker
+│   └── test_registry.py            # register, promote, gate, serve from S3
 ├── reports/                        # metrics and figures (committed)
 ├── data/, models/                  # not committed, rebuilt by scripts
 ├── Dockerfile                      # API image
 ├── Dockerfile.stream               # producer and predictor image
+├── Dockerfile.mlflow               # MLflow server (SQLite history, S3 artifacts)
+├── .env.example                    # MLflow artifact location, model to serve
 ├── docker-compose.yml              # Kafka + API + predictor + producer
 ├── infra/terraform/                # S3 bucket and ECR repositories
 ├── scripts/
