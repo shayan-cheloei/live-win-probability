@@ -193,6 +193,60 @@ curl http://localhost:8000/model
 
 `tests/test_registry.py` runs the whole flow (register, gate, forced override, the API loading through the pointer) against a temporary MLflow store and moto's in-memory S3, so it needs no servers or AWS account.
 
+## Kubernetes
+
+The whole system runs on Kubernetes from one Helm chart (`deploy/helm/win-prob/`). Locally it runs on a [kind](https://kind.sigs.k8s.io/) cluster. On AWS the same chart runs on EKS with different values.
+
+```mermaid
+flowchart LR
+    J["Replay Job"] -->|match-events| K[("Kafka<br/>StatefulSet")]
+    K --> P["Predictor<br/>Deployment"]
+    P -->|"HTTP"| SVC["API Service"]
+    SVC --> A1["API pod"]
+    SVC --> A2["API pod"]
+    A1 & A2 -.->|"champion.json<br/>at startup"| S3[("S3")]
+    J -.->|"match data"| S3
+```
+
+| Resource | Details |
+|---|---|
+| API Deployment + Service | 2 replicas, rolling updates with zero downtime, PodDisruptionBudget, optional CPU autoscaler |
+| Predictor Deployment | Kafka consumer group; can scale to 3 replicas, one per partition |
+| Kafka StatefulSet | single-node KRaft broker with a stable DNS name |
+| Replay Job | rendered from the same chart on demand, cleans itself up after 10 minutes |
+
+Design choices:
+
+- **Ready means the model is loaded.** The readiness probe calls `/health`, which returns 503 until the model is loaded, so a pod only gets traffic once it can serve forecasts. The liveness probe only checks that the server answers. A missing model then leaves a pod unready, instead of restarting it in a loop.
+- **Zero-downtime model updates.** Rolling updates use `maxUnavailable: 0`: a new pod must pass readiness before an old one stops. After `promote`, `kubectl rollout restart` swaps the model with no failed requests.
+- **One worker per pod.** Kubernetes scales by adding pods, so each pod runs a single uvicorn worker, and its CPU limit matches one process.
+- **Locked-down containers.** They run as a non-root user with a read-only file system and all Linux capabilities dropped, with CPU and memory requests and limits on every container.
+- **Credentials.** Locally, S3 access uses a Kubernetes Secret created from your AWS CLI login (`k8s_up.ps1` passes the keys through a temporary file, never on screen). On EKS the same chart instead gives the pods an IAM role through the service account, so no keys exist at all.
+- **Known limitation.** Each predictor keeps its matches' live state in memory. If Kafka rebalances partitions in the middle of a match (for example when you scale the predictor), the new owner skips that match until the next kick-off. A production version would keep match state in a shared store or use Kafka Streams state stores.
+- **The chart is checked before it ships.** Every rendered resource, including the autoscaler and replay job variants, passes strict validation against the Kubernetes API schemas.
+
+**Run it** (needs Docker Desktop, kind, kubectl and helm):
+
+```powershell
+.\scripts\k8s_up.ps1                    # cluster + images + Helm release, waits until ready
+kubectl get pods -n winprob
+
+# live ticker in one window, replay in another
+kubectl logs -n winprob -f deploy/winprob-win-prob-predictor
+.\scripts\k8s_replay.ps1 -ReplayArgs "--random-test 3"
+
+# ship a newly promoted model with zero downtime
+python -m src.models.promote --version 2
+kubectl rollout restart deploy/winprob-win-prob-api -n winprob
+kubectl rollout status deploy/winprob-win-prob-api -n winprob
+Invoke-RestMethod http://localhost:8080/model | Select-Object version, registry
+
+# scale the predictor across the 3 Kafka partitions
+kubectl scale deploy/winprob-win-prob-predictor -n winprob --replicas 3
+
+.\scripts\k8s_down.ps1                  # delete the cluster
+```
+
 ## Status
 
 | Step | What | State |
@@ -204,7 +258,8 @@ curl http://localhost:8000/model
 | 3 | Kafka live replay | done |
 | 4a | AWS infrastructure with Terraform (S3, ECR) | done |
 | 4b | MLflow experiment tracking and model registry | done |
-| 5 | Kubernetes (kind, then EKS with Terraform + Helm) | next |
+| 5a | Kubernetes locally: Helm chart on kind | done |
+| 5b | Kubernetes on AWS: EKS with Terraform, IAM roles for pods | next |
 | 6 | Sequence transformer + Grafana | optional |
 
 ## Data
@@ -308,7 +363,8 @@ live-win-probability/
 │   │   ├── replay_producer.py      # stored match -> Kafka, at a chosen speed
 │   │   ├── tracker.py              # event stream -> one match state per minute
 │   │   ├── predictor.py            # Kafka -> API -> Kafka + live ticker
-│   │   └── messages.py             # topic names, message format, topic setup
+│   │   ├── messages.py             # topic names, message format, topic setup
+│   │   └── s3.py                   # download helper (replay reads data from S3)
 │   ├── api/
 │   │   ├── main.py                 # FastAPI app and endpoints
 │   │   ├── schemas.py              # request validation
@@ -340,10 +396,16 @@ live-win-probability/
 ├── Dockerfile.mlflow               # MLflow server (SQLite history, S3 artifacts)
 ├── .env.example                    # MLflow artifact location, model to serve
 ├── docker-compose.yml              # Kafka + API + predictor + producer
-├── infra/terraform/                # S3 bucket and ECR repositories
+├── deploy/helm/win-prob/           # Helm chart: API, predictor, Kafka, replay job
+├── infra/
+│   ├── terraform/                  # S3 bucket and ECR repositories
+│   └── kind/cluster.yaml           # local Kubernetes cluster
 ├── scripts/
 │   ├── upload_to_s3.ps1            # data, model versions and metrics -> S3
-│   └── push_images.ps1             # build and push images tagged with the git commit
+│   ├── push_images.ps1             # build and push images tagged with the git commit
+│   ├── k8s_up.ps1                  # kind cluster + images + Helm release
+│   ├── k8s_replay.ps1              # replay matches as a Kubernetes Job
+│   └── k8s_down.ps1                # delete the local cluster
 ├── .dockerignore
 ├── pytest.ini
 ├── requirements.txt                # everything, for development

@@ -1,0 +1,12 @@
+# Local Kubernetes cluster: one node running in Docker.
+#   kind create cluster --config infra/kind/cluster.yaml   (scripts/k8s_up.ps1 does this)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: winprob
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      # The API's NodePort (values-kind.yaml) -> http://localhost:8080 on your PC
+      - containerPort: 30080
+        hostPort: 8080
+        protocol: TCP

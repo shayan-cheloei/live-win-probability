@@ -12,12 +12,17 @@ Usage:
   python -m src.stream.replay_producer --random-test 3       # 3 random test-set matches at once
 
 --speed 60 means one match minute per real second (about 95 s for a match).
+
+Data comes from the local data/ folder, or from S3 when DATA_URI is set
+(e.g. DATA_URI=s3://<bucket>/data, as in Kubernetes). Files are downloaded on
+first use into a local cache, so only the matches being replayed are fetched.
 """
 
 from __future__ import annotations
 
 import argparse
 import logging
+import os
 import random
 import threading
 import time
@@ -31,20 +36,32 @@ from src.stream.tracker import event_clock
 log = logging.getLogger("producer")
 
 ROOT = Path(__file__).resolve().parents[2]
-RAW = ROOT / "data" / "raw"
-SNAPSHOTS = ROOT / "data" / "processed" / "snapshots.parquet"
+CACHE = Path(os.getenv("DATA_CACHE", "/tmp/win-prob-data"))
 CLASICO = ("Barcelona", "Real Madrid", "2016-04-02")
 
 
+def data_file(rel: str) -> Path:
+    """Path to a data file, e.g. "raw/matches.parquet": local, or fetched from
+    S3 into the cache when DATA_URI=s3://bucket/prefix is set."""
+    uri = os.getenv("DATA_URI", "")
+    if not uri.startswith("s3://"):
+        return ROOT / "data" / rel
+    local = CACHE / rel
+    if not local.exists():
+        from src.stream.s3 import download
+        download(f"{uri.rstrip('/')}/{rel}", local)
+    return local
+
+
 def load_matches() -> pd.DataFrame:
-    m = pd.read_parquet(RAW / "matches.parquet")
+    m = pd.read_parquet(data_file("raw/matches.parquet"))
     m["match_date"] = m["match_date"].astype(str)
     return m
 
 
 def elo_before(match_id: int) -> float:
     """Pre-match Elo difference, as computed for training (minute 0 snapshot)."""
-    s = pd.read_parquet(SNAPSHOTS, columns=["match_id", "minute", "elo_diff"],
+    s = pd.read_parquet(data_file("processed/snapshots.parquet"), columns=["match_id", "minute", "elo_diff"],
                         filters=[("match_id", "==", match_id), ("minute", "==", 0)])
     return float(s["elo_diff"].iloc[0]) if len(s) else 0.0
 
@@ -53,7 +70,7 @@ def build_messages(match_id: int, matches: pd.DataFrame | None = None) -> list[t
     """All messages for one match as (match_clock_seconds, message), in send order."""
     matches = load_matches() if matches is None else matches
     m = matches.set_index("match_id").loc[match_id]
-    ev = pd.read_parquet(RAW / "events" / f"{match_id}.parquet")
+    ev = pd.read_parquet(data_file(f"raw/events/{match_id}.parquet"))
     ev = ev[ev["period"] < 5].copy()
     ev["clock"] = [event_clock(p, mi, s) for p, mi, s in zip(ev["period"], ev["minute"], ev["second"])]
     ev = ev.sort_values(["clock", "index"], kind="stable")
@@ -121,7 +138,7 @@ def main() -> None:
         return
 
     if args.random_test:
-        test_ids = pd.read_parquet(SNAPSHOTS, columns=["match_id", "split"]).query("split == 'test'")["match_id"].unique()
+        test_ids = pd.read_parquet(data_file("processed/snapshots.parquet"), columns=["match_id", "split"]).query("split == 'test'")["match_id"].unique()
         ids = random.sample(sorted(test_ids.tolist()), args.random_test)
     elif args.match_id:
         ids = [args.match_id]

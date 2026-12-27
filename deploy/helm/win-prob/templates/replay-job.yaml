@@ -1,0 +1,55 @@
+{{- /*
+Rendered only on request by scripts/k8s_replay.ps1:
+  helm template ... --set replay.run=true --set replay.name=<unique> --set replay.args="--random-test 3"
+It is not part of a normal install.
+*/ -}}
+{{- if .Values.replay.run }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Values.replay.name }}
+  labels:
+    {{- include "winprob.labels" . | nindent 4 }}
+    app.kubernetes.io/component: replay
+spec:
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 600   # finished jobs clean themselves up after 10 minutes
+  template:
+    metadata:
+      labels:
+        {{- include "winprob.labels" . | nindent 8 }}
+        app.kubernetes.io/component: replay
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "winprob.serviceAccountName" . }}
+      containers:
+        - name: replay
+          image: "{{ .Values.image.stream.repository }}:{{ .Values.image.stream.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "src.stream.replay_producer"]
+          {{- with .Values.replay.args }}
+          args:
+            {{- range splitList " " . }}
+            {{- if . }}
+            - {{ . | quote }}
+            {{- end }}
+            {{- end }}
+          {{- end }}
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: {{ include "winprob.kafkaBootstrap" . | quote }}
+            - name: DATA_URI
+              value: {{ required "replay.dataUri is required, e.g. s3://<bucket>/data" .Values.replay.dataUri | quote }}
+            - name: DATA_CACHE
+              value: /cache
+            {{- include "winprob.awsEnv" . | nindent 12 }}
+          securityContext:
+            {{- include "winprob.securityContext" . | nindent 12 }}
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+      volumes:
+        - name: cache
+          emptyDir: {}
+{{- end }}

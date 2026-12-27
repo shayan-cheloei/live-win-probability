@@ -1,0 +1,6 @@
+apiVersion: v2
+name: win-prob
+description: Live football win-probability engine - API, Kafka stream predictor and a single-node Kafka.
+type: application
+version: 0.1.0        # chart version
+appVersion: "0.5.0"   # application version

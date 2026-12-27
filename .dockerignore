@@ -9,3 +9,7 @@ venv/
 .pytest_cache/
 models/*
 !models/logreg_params.json
+infra/
+deploy/
+scripts/
+.env

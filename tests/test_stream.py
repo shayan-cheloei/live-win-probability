@@ -145,3 +145,37 @@ def test_end_to_end_replay_through_the_api(monkeypatch):
 def test_messages_for_unknown_match_are_skipped():
     p = Predictor(lambda states: pytest.fail("API should not be called"))
     assert p.handle({"kind": "event", "match_id": 99, "period": 1, "minute": 1, "second": 0}) == []
+
+
+@needs_data
+def test_replay_from_s3_matches_local(tmp_path, monkeypatch):
+    """With DATA_URI=s3://..., the producer fetches only what it needs and
+    builds exactly the same messages as from the local data folder."""
+    moto = pytest.importorskip("moto")
+    import boto3
+
+    from src.stream import replay_producer as rp
+
+    local_matches = rp.load_matches()
+    mid = int(local_matches["match_id"].iloc[0])
+    expected = rp.build_messages(mid, local_matches)
+
+    for var in ("AWS_ENDPOINT_URL", "AWS_PROFILE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test")
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "eu-central-1")
+    with moto.mock_aws():
+        s3 = boto3.client("s3", region_name="eu-central-1")
+        s3.create_bucket(Bucket="replay-test", CreateBucketConfiguration={"LocationConstraint": "eu-central-1"})
+        data = ROOT / "data"
+        for rel in ("raw/matches.parquet", "processed/snapshots.parquet", f"raw/events/{mid}.parquet"):
+            s3.upload_file(str(data / rel), "replay-test", f"data/{rel}")
+
+        monkeypatch.setenv("DATA_URI", "s3://replay-test/data")
+        monkeypatch.setattr(rp, "CACHE", tmp_path)
+        got = rp.build_messages(mid, rp.load_matches())
+
+    assert got == expected
+    cached = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*.parquet"))
+    assert cached == sorted(["processed/snapshots.parquet", "raw/matches.parquet", f"raw/events/{mid}.parquet"])

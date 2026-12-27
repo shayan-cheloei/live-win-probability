@@ -1,0 +1,68 @@
+# Default values. values-kind.yaml (local cluster) and later values-eks.yaml
+# override only what differs per environment.
+
+image:
+  api:
+    repository: live-win-prob/api
+    tag: dev
+  stream:
+    repository: live-win-prob/stream
+    tag: dev
+  pullPolicy: IfNotPresent
+
+aws:
+  region: eu-central-1
+  # Name of a Secret holding AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+  # Local clusters only. On EKS leave it empty and give the service account
+  # an IAM role instead (serviceAccount.annotations), so no keys exist at all.
+  credentialsSecret: ""
+
+serviceAccount:
+  create: true
+  annotations: {}   # EKS: eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>
+
+api:
+  replicas: 2
+  # Local file baked into the image, or s3://<bucket>/models/logreg/champion.json
+  modelPath: /app/models/logreg_params.json
+  service:
+    type: ClusterIP
+    port: 8000
+    nodePort: ""          # set (30000-32767) with type NodePort to reach it from outside
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1       # never take every API pod down during node maintenance
+  autoscaling:
+    enabled: false        # needs metrics-server (on by default in EKS add-ons)
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+
+predictor:
+  enabled: true
+  # Up to 3 replicas share the work: the topic has 3 partitions, and Kafka
+  # gives each consumer in the group its own partitions.
+  replicas: 1
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+kafka:
+  enabled: true
+  image: apache/kafka:3.9.0
+  # Data is kept in an emptyDir: a restarted broker starts empty and the
+  # services recreate their topics. Fine for replays, not for real data.
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  heapOpts: "-Xms256m -Xmx512m"
+
+replay:
+  # Where the replay job reads matches from, e.g. s3://<bucket>/data
+  dataUri: ""
+  run: false        # set only by scripts/k8s_replay.ps1
+  name: replay
+  args: ""          # e.g. "--random-test 3" or "--match-id 3754097 --speed 120"

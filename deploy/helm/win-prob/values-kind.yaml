@@ -1,0 +1,11 @@
+# Local kind cluster (scripts/k8s_up.ps1 sets the image tags and bucket).
+image:
+  pullPolicy: Never     # images are loaded into kind with "kind load", never pulled
+
+aws:
+  credentialsSecret: aws-credentials   # created by scripts/k8s_up.ps1 from your AWS CLI login
+
+api:
+  service:
+    type: NodePort
+    nodePort: 30080     # kind maps it to http://localhost:8080 (infra/kind/cluster.yaml)

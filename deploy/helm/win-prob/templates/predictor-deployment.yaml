@@ -1,0 +1,45 @@
+{{- if .Values.predictor.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "winprob.fullname" . }}-predictor
+  labels:
+    {{- include "winprob.labels" . | nindent 4 }}
+    app.kubernetes.io/component: predictor
+spec:
+  replicas: {{ .Values.predictor.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: predictor
+  template:
+    metadata:
+      labels:
+        {{- include "winprob.labels" . | nindent 8 }}
+        app.kubernetes.io/component: predictor
+    spec:
+      serviceAccountName: {{ include "winprob.serviceAccountName" . }}
+      containers:
+        - name: predictor
+          image: "{{ .Values.image.stream.repository }}:{{ .Values.image.stream.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["python", "-m", "src.stream.predictor"]
+          env:
+            - name: KAFKA_BOOTSTRAP
+              value: {{ include "winprob.kafkaBootstrap" . | quote }}
+            - name: API_URL
+              value: "http://{{ include "winprob.fullname" . }}-api:{{ .Values.api.service.port }}"
+          # If Kafka or the API is not up yet, the predictor exits and Kubernetes
+          # restarts it with back-off until they are: no start-order scripts needed.
+          resources:
+            {{- toYaml .Values.predictor.resources | nindent 12 }}
+          securityContext:
+            {{- include "winprob.securityContext" . | nindent 12 }}
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
