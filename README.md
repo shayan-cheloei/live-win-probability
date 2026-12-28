@@ -1,8 +1,18 @@
 # Live Win-Probability Engine
 
-Predicts home / draw / away probabilities for a football match while it is being played, updating after every event, and compares the model's fair odds with real bookmaker odds.
+[![CI](https://github.com/shayan-cheloei/live-win-probability/actions/workflows/ci.yml/badge.svg)](https://github.com/shayan-cheloei/live-win-probability/actions/workflows/ci.yml)
 
-Built as a portfolio project for live sports data and odds work: event-stream processing, calibrated probability models, and cloud deployment on AWS and Kubernetes.
+Predicts home / draw / away probabilities for a football match while it is being played, updating after every match minute, and benchmarks them against real bookmaker odds.
+
+Built as a portfolio project for live sports data and odds work: event-stream processing, calibrated probability models, MLOps, and cloud deployment on AWS and Kubernetes.
+
+**At a glance**
+
+- **Model:** a calibrated logistic regression on 1,517 matches of StatsBomb event data, scored on matches played after the training period. It cuts log loss by 32% against the base rates, and starting it from the pre-match market price cuts it by another 3.6%.
+- **Streaming:** matches are replayed event by event through Kafka. A stream processor keeps the live state of every match and calls the model API after each minute.
+- **Serving:** a FastAPI service with strict input validation, a numpy-only model file, and tests that prove the live features equal the training features.
+- **MLOps:** MLflow tracking and model registry, plus a promotion gate that refuses worse models. The API loads the current champion from S3.
+- **Infrastructure:** Terraform for S3, ECR and EKS, one Helm chart for a local kind cluster and EKS, IAM roles for pods with no stored keys, and CI on every push.
 
 ![Barcelona 1-2 Real Madrid, live win probability](reports/figures/example_match.png)
 
@@ -29,6 +39,41 @@ Both models cut log loss by about 31 to 32% against the prior. RPS (ranked proba
 The forecasts are well calibrated: when a model says 70%, the event happens about 70% of the time. Error falls steadily as the match unfolds, from close to the prior at kick-off to near zero in stoppage time.
 
 **A bug the API tests caught.** A behaviour test asks the served model a simple question: 1-1 at minute 88, how likely is a draw? Level games at that point end as draws 85% of the time, but the first model said 65%. Every time interaction in the feature set was goal difference multiplied by something, so all of them were 0 in a level game, and a linear model had no way to learn that "level with little time left" means a draw. Three level-game features fixed it: the predicted draw rate at minute 88 rose to 86%, and test log loss improved from 0.721 to 0.714. Aggregate metrics looked fine before the fix. A targeted test was what exposed the blind spot.
+
+## Against the bookmakers
+
+Bookmaker odds for all 1,517 matches come from [football-data.co.uk](https://www.football-data.co.uk). Team names differ between the two sources ("Man United" vs "Manchester United"), so the name mapping is learned from matches with the same date and score. It comes out one-to-one, and every match joins with matching scores and dates. The margin is removed by scaling the implied probabilities to sum to 1: Bet365 charges 4.5% on average, Pinnacle about 2%.
+
+**Kick-off forecasts** (test set, 304 matches with complete odds):
+
+| Forecast | Log loss | RPS | Accuracy |
+|---|---|---|---|
+| Prior (training-set rates) | 1.049 | 0.228 | 49.7% |
+| Our model (Elo, no market data) | 0.984 | 0.206 | 53.0% |
+| Bet365, days before | 0.940 | 0.192 | 57.2% |
+| **Pinnacle, at kick-off (closing)** | **0.938** | **0.191** | 56.6% |
+
+The market is clearly better before kick-off, and that's expected. A price aggregates team news, injuries and line-ups that an Elo rating can't see. The scatter below shows the model's specific weakness: it compresses forecasts and underrates strong favourites. When the market says 85%, the model says 60–70%.
+
+![kick-off forecasts vs market](reports/figures/market_kickoff_scatter.png)
+
+**Market-anchored in-play model.** Professional in-play models start from the pre-match market price and update it with what happens on the pitch. The same logistic regression with Pinnacle's closing price in place of the Elo rating (its weight fades as the match goes on):
+
+| Model | Log loss | pre-match | 1-30 | 31-60 | 61-90 | 90+ |
+|---|---|---|---|---|---|---|
+| Our model (Elo) | 0.714 | 0.984 | 0.974 | 0.790 | 0.458 | 0.096 |
+| **Market-anchored** | **0.689** | **0.934** | **0.924** | **0.768** | **0.451** | **0.095** |
+
+![log loss by minute vs market](reports/figures/market_logloss_by_minute.png)
+
+The gain is largest early in the match and fades by full time, when the score decides almost everything.
+
+**Can the Elo model beat the bookmakers? No.** A flat-stake backtest at Bet365 prices, betting whenever the model sees a 5% edge:
+
+- 231 bets on 304 matches, return on investment **−14.5%** (95% CI −40.6% to +16.7%)
+- Closing-line value **−5.9%** (95% CI −7.5% to −4.2%)
+
+The ROI is too noisy to conclude anything from one season, but closing-line value isn't. It measures whether the market moved towards or away from each bet by kick-off, and it was clearly negative. The market corrected against the model's picks, which confirms it had no pre-match edge. Its value is in-play, once it starts from the market price. Full numbers: [reports/market.md](reports/market.md).
 
 ## API
 
@@ -266,6 +311,14 @@ kubectl port-forward -n winprob svc/winprob-win-prob-api 8000:8000
 .\scripts\eks_down.ps1               # destroy the cluster the same day
 ```
 
+The live run on EKS (28 December 2026): 2 spot nodes in Frankfurt, all pods ready across both nodes, the champion model loaded from S3 through the pod's IAM role, and the Clásico replayed live. At minute 83, at 1-1, the home win probability jumps from 18% to 37% with no goal: Sergio Ramos was sent off. Then Real Madrid's 85th-minute winner turns it around.
+
+| Cluster | Live replay on EKS |
+|---|---|
+| ![nodes and pods on EKS](docs/images/eks-nodes-pods.png) | ![live replay on EKS](docs/images/eks-live-replay.png) |
+
+![model registry info served on EKS](docs/images/eks-model-registry.png)
+
 ## Status
 
 | Step | What | State |
@@ -279,7 +332,9 @@ kubectl port-forward -n winprob svc/winprob-win-prob-api 8000:8000
 | 4b | MLflow experiment tracking and model registry | done |
 | 5a | Kubernetes locally: Helm chart on kind | done |
 | 5b | Kubernetes on AWS: EKS with Terraform, IAM roles for pods | done |
-| 6 | Sequence transformer + Grafana | optional |
+| 6 | Bookmaker odds: benchmark, market-anchored model, betting backtest | done |
+| 7 | CI: tests, Helm lint, Terraform validate on every push | done |
+| 8 | Serve the market-anchored model (API takes pre-match odds) | next |
 
 ## Data
 
@@ -323,6 +378,10 @@ uvicorn src.api.main:app --reload
 # or run it in Docker
 docker build -t win-prob-api .
 docker run --rm -p 8000:8000 win-prob-api
+
+# bookmaker odds and the market benchmark
+python src/data/odds.py                    # downloads 4 CSV files to data/raw/odds/
+python src/models/market_benchmark.py      # writes reports/market.md
 
 # run all checks
 pytest
@@ -389,7 +448,8 @@ live-win-probability/
 │   │   ├── schemas.py              # request validation
 │   │   └── model.py                # numpy-only model loading and prediction
 │   ├── data/
-│   │   └── download_statsbomb.py   # matches + events -> data/raw/
+│   │   ├── download_statsbomb.py   # matches + events -> data/raw/
+│   │   └── odds.py                 # bookmaker odds, learned team mapping, margin removal
 │   ├── features/
 │   │   ├── build_features.py       # events -> data/processed/snapshots.parquet
 │   │   └── state.py                # one live state -> features (used by the API)
@@ -397,6 +457,7 @@ live-win-probability/
 │       ├── metrics.py              # log loss, Brier, RPS, calibration
 │       ├── train_baselines.py      # train, evaluate, write reports/, log to MLflow
 │       ├── export_logreg.py        # model -> portable JSON for serving
+│       ├── market_benchmark.py     # vs bookmakers, market-anchored model, backtest
 │       ├── tracking.py             # MLflow run logging and model registration
 │       └── promote.py              # gate, smoke test, publish to S3, set champion
 ├── tests/
@@ -407,8 +468,11 @@ live-win-probability/
 │   ├── test_serving_parity.py      # API features == training features
 │   ├── test_stream.py              # tracker parity and end-to-end replay
 │   ├── test_kafka.py               # round trip on an in-process Kafka broker
-│   └── test_registry.py            # register, promote, gate, serve from S3
+│   ├── test_registry.py            # register, promote, gate, serve from S3
+│   └── test_odds.py                # odds join and margin removal
 ├── reports/                        # metrics and figures (committed)
+├── docs/images/                    # screenshots of the EKS run
+├── .github/workflows/ci.yml        # tests, Helm lint, Terraform validate
 ├── data/, models/                  # not committed, rebuilt by scripts
 ├── Dockerfile                      # API image
 ├── Dockerfile.stream               # producer and predictor image

@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      # Tests that need the 300 MB dataset or a trained model skip themselves;
+      # everything else (API, streaming logic, metrics, Kafka client) runs here.
+      - name: Run tests
+        env:
+          MLFLOW_DISABLE_TELEMETRY: "true"
+        run: pytest -rs
+
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Lint chart (kind and EKS values)
+        run: |
+          helm lint deploy/helm/win-prob -f deploy/helm/win-prob/values-kind.yaml
+          helm lint deploy/helm/win-prob -f deploy/helm/win-prob/values-eks.yaml
+      - name: Render chart
+        run: helm template winprob deploy/helm/win-prob -f deploy/helm/win-prob/values-eks.yaml > /dev/null
+
+  terraform:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        stack: [infra/terraform, infra/eks]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: Validate ${{ matrix.stack }}
+        run: |
+          terraform -chdir=${{ matrix.stack }} init -backend=false -input=false
+          terraform -chdir=${{ matrix.stack }} validate

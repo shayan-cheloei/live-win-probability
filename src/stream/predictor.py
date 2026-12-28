@@ -106,6 +106,8 @@ def main() -> None:
     from confluent_kafka import Consumer, Producer
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s", datefmt="%H:%M:%S")
+    # httpx logs every request at INFO, which buries the ticker; keep its warnings
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     ensure_topics(BOOTSTRAP)
     consumer = Consumer({
         "bootstrap.servers": BOOTSTRAP,
