@@ -5,6 +5,7 @@ Usage, from the project root (after k8s_up.ps1):
   .\scripts\k8s_replay.ps1                                   # El Clasico at 60x
   .\scripts\k8s_replay.ps1 -ReplayArgs "--random-test 3"     # 3 matches at once
   .\scripts\k8s_replay.ps1 -ReplayArgs "--match-id 3754097 --speed 120"
+  .\scripts\k8s_replay.ps1 -ValuesFile values-eks.yaml        # on the EKS cluster
 
 Watch the forecasts in a second window:
   kubectl logs -n winprob -f deploy/winprob-win-prob-predictor
@@ -12,7 +13,7 @@ Watch the forecasts in a second window:
 The Job is rendered from the Helm chart (templates/replay-job.yaml) with the
 same image and settings as the running release, so there is one definition.
 #>
-param([string]$ReplayArgs = "")
+param([string]$ReplayArgs = "", [string]$ValuesFile = "values-kind.yaml")
 
 $ErrorActionPreference = "Stop"
 $Namespace = "winprob"
@@ -29,13 +30,16 @@ $json = helm get values $Release -n $Namespace -o json
 if ($LASTEXITCODE -ne 0) { throw "release '$Release' not found: run .\scripts\k8s_up.ps1 first" }
 $vals = ($json -join "") | ConvertFrom-Json
 
+# same image as the running release (ECR on EKS, the locally loaded one on kind)
+$repo = if ($vals.image.stream.repository) { $vals.image.stream.repository } else { "live-win-prob/stream" }
 $name = "replay-" + (Get-Date -Format "MMdd-HHmmss")
 $outDir = Join-Path ([IO.Path]::GetTempPath()) $name
 # Render the whole chart into a folder and apply only the job file. (Helm's
 # --show-only can fail to match paths on Windows, so it is not used.)
 Invoke-Checked {
     helm template $Release $Chart --namespace $Namespace `
-        -f "$Chart/values-kind.yaml" `
+        -f "$Chart/$ValuesFile" `
+        --set "image.stream.repository=$repo" `
         --set "image.stream.tag=$($vals.image.stream.tag)" `
         --set "replay.dataUri=$($vals.replay.dataUri)" `
         --set "replay.run=true" --set "replay.name=$name" --set "replay.args=$ReplayArgs" `

@@ -26,3 +26,7 @@ infra/terraform/.terraform/
 *.tfstate.*
 *.tfplan
 crash.log
+
+# EKS admin IP (written by scripts/eks_up.ps1)
+*.auto.tfvars.json
+infra/eks/.terraform/

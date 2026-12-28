@@ -1,0 +1,12 @@
+# EKS on AWS (scripts/eks_up.ps1 sets the ECR repositories, image tags and bucket).
+image:
+  pullPolicy: IfNotPresent
+
+aws:
+  # No keys: pods get an IAM role through EKS Pod Identity, linked to this
+  # release's service account in infra/eks (read-only S3: models/ and data/).
+  credentialsSecret: ""
+
+api:
+  service:
+    type: ClusterIP     # reach it with kubectl port-forward; no paid load balancer

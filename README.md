@@ -247,6 +247,25 @@ kubectl scale deploy/winprob-win-prob-predictor -n winprob --replicas 3
 .\scripts\k8s_down.ps1                  # delete the cluster
 ```
 
+### On AWS (EKS)
+
+The same chart runs on Amazon EKS with `values-eks.yaml`. The cluster is a separate Terraform stack (`infra/eks/`), so destroying it never touches the S3 bucket, the images or the MLflow history.
+
+| Choice | Why |
+|---|---|
+| **EKS Pod Identity, no keys** | The pods' service account is linked to an IAM role that can only read `models/` and `data/` in the bucket. No access keys exist anywhere in the cluster, and on EKS the chart doesn't create the credentials Secret used on kind. |
+| **Endpoint locked to your IP** | `eks_up.ps1` detects your public IP and allows only that address to reach the Kubernetes API. |
+| **Images by commit** | Pods run the ECR images tagged with the current git commit. The script refuses to deploy if that commit's images were never pushed. |
+| **Cost-trimmed demo** | 2 spot nodes (`t3.medium` / `t3a.medium`), public subnets with no NAT gateway, no load balancer (`kubectl port-forward` instead): about 3–4 USD per day, all of it removed by one command. A production cluster would use private subnets behind NAT and on-demand nodes for Kafka. |
+
+```powershell
+.\scripts\push_images.ps1            # images for the current commit -> ECR
+.\scripts\eks_up.ps1                 # terraform apply (~15 min) + helm install on EKS
+kubectl port-forward -n winprob svc/winprob-win-prob-api 8000:8000
+.\scripts\k8s_replay.ps1 -ValuesFile values-eks.yaml
+.\scripts\eks_down.ps1               # destroy the cluster the same day
+```
+
 ## Status
 
 | Step | What | State |
@@ -259,7 +278,7 @@ kubectl scale deploy/winprob-win-prob-predictor -n winprob --replicas 3
 | 4a | AWS infrastructure with Terraform (S3, ECR) | done |
 | 4b | MLflow experiment tracking and model registry | done |
 | 5a | Kubernetes locally: Helm chart on kind | done |
-| 5b | Kubernetes on AWS: EKS with Terraform, IAM roles for pods | next |
+| 5b | Kubernetes on AWS: EKS with Terraform, IAM roles for pods | done |
 | 6 | Sequence transformer + Grafana | optional |
 
 ## Data
@@ -397,15 +416,19 @@ live-win-probability/
 ├── .env.example                    # MLflow artifact location, model to serve
 ├── docker-compose.yml              # Kafka + API + predictor + producer
 ├── deploy/helm/win-prob/           # Helm chart: API, predictor, Kafka, replay job
+│                                   #   values-kind.yaml (local), values-eks.yaml (AWS)
 ├── infra/
 │   ├── terraform/                  # S3 bucket and ECR repositories
+│   ├── eks/                        # EKS cluster, spot nodes, VPC, pod IAM role
 │   └── kind/cluster.yaml           # local Kubernetes cluster
 ├── scripts/
 │   ├── upload_to_s3.ps1            # data, model versions and metrics -> S3
 │   ├── push_images.ps1             # build and push images tagged with the git commit
 │   ├── k8s_up.ps1                  # kind cluster + images + Helm release
 │   ├── k8s_replay.ps1              # replay matches as a Kubernetes Job
-│   └── k8s_down.ps1                # delete the local cluster
+│   ├── k8s_down.ps1                # delete the local cluster
+│   ├── eks_up.ps1                  # EKS cluster + Helm release on AWS
+│   └── eks_down.ps1                # uninstall and destroy the EKS stack
 ├── .dockerignore
 ├── pytest.ini
 ├── requirements.txt                # everything, for development
